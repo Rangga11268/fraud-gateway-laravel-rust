@@ -33,15 +33,15 @@ flowchart LR
 
 ### Decision Logic (Asymmetric Cost Matrix)
 
-For each transaction, the engine computes a risk probability $p_{\text{fraud}} \in [0.0, 1.0]$ and evaluates:
+For each transaction, the engine computes a risk probability `p_fraud` (`0.0` to `1.0`) and evaluates:
 
-- $\text{Loss}_{\text{approve}} = p_{\text{fraud}} \times \text{amount\_cents} \times \text{fraud\_loss\_multiplier}$
-- $\text{Loss}_{\text{block}} = (1 - p_{\text{fraud}}) \times \text{false\_positive\_penalty\_cents}$
+- `loss_approve = p_fraud * amount_cents * fraud_loss_multiplier`
+- `loss_block = (1 - p_fraud) * false_positive_penalty_cents`
 
 | Condition | Decision | Alert Created |
 | :--- | :--- | :--- |
-| $p_{\text{fraud}} \ge \text{hard\_block\_risk\_threshold}$ **or** $\text{Loss}_{\text{approve}} > \text{Loss}_{\text{block}} \times \text{block\_loss\_ratio}$ | `BLOCK` | Yes (`OPEN`) |
-| $\text{Loss}_{\text{approve}} \ge \text{Loss}_{\text{block}}$ | `REVIEW` | Yes (`OPEN`) |
+| `p_fraud >= hard_block_risk_threshold` **or** `loss_approve > loss_block * block_loss_ratio` | `BLOCK` | Yes (`OPEN`) |
+| `loss_approve >= loss_block` | `REVIEW` | Yes (`OPEN`) |
 | Otherwise | `APPROVE` | No |
 
 ---
