@@ -46,3 +46,10 @@ Target workspace: `/home/darellrangga/Projects/fraud-gateway`
 - [x] Write unit tests for the scoring engine & asymmetric cost matrix edge cases (boundary amounts, velocity burst, invalid payloads).
 - [x] Write HTTP integration tests for `/api/health`, `/api/transactions/score`, `/api/alerts`, and `/api/metrics`.
 - [x] Add a reproducible benchmark script (e.g., `scripts/bench.sh` using `hey`/`wrk` or `oha`) and record measured throughput (req/s) & P50/P99 latency in `README.md`.
+
+## Phase 5 — Production Readiness & Improvements
+
+- [x] Add `FraudConfig` (`src/config/fraud.rs`) for `FRAUD_GATEWAY_API_KEY` and env-configurable Asymmetric Cost Matrix parameters.
+- [x] Add constant-time `require_api_key` middleware (`X-API-Key` / `Authorization: Bearer`) protecting `/api/transactions/score`, `/api/alerts`, `/api/alerts/{id}`, and `/api/metrics` while keeping `/api/health` public.
+- [x] Include `external_tx_id` in scoring response and alert feedback metrics (`open`, `confirmed_fraud`, `false_positive`, `false_positive_rate`) in `GET /api/metrics`.
+- [x] Add `Dockerfile`, update `scripts/bench.sh` with API key auth, and document sidecar integration in `README.md`.

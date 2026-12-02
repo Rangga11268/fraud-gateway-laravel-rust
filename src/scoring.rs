@@ -41,6 +41,7 @@ pub struct ScoreInput {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ScoreResult {
+    pub external_tx_id: String,
     pub decision: Decision,
     pub risk_score: f64,
     pub expected_loss_approve_cents: i64,
@@ -150,14 +151,27 @@ impl ScoringEngine {
     }
 
     pub fn evaluate(&self, input: &ScoreInput) -> ScoreResult {
+        self.evaluate_with_config(input, &self.config)
+    }
+
+    pub fn evaluate_with_config(&self, input: &ScoreInput, config: &CostMatrixConfig) -> ScoreResult {
         let now_secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        self.evaluate_at(input, now_secs)
+        self.evaluate_at_with_config(input, now_secs, config)
     }
 
     pub fn evaluate_at(&self, input: &ScoreInput, now_secs: u64) -> ScoreResult {
+        self.evaluate_at_with_config(input, now_secs, &self.config)
+    }
+
+    pub fn evaluate_at_with_config(
+        &self,
+        input: &ScoreInput,
+        now_secs: u64,
+        config: &CostMatrixConfig,
+    ) -> ScoreResult {
         let started = Instant::now();
 
         let (count_5m, sum_5m, count_1h, _sum_1h, is_new_country, is_new_device) = {
@@ -214,11 +228,12 @@ impl ScoringEngine {
 
         let risk_score = (p_fraud.clamp(0.0, 1.0) * 10_000.0).round() / 10_000.0;
         let (decision, expected_loss_approve_cents, expected_loss_block_cents) =
-            route_decision(risk_score, input.amount_cents, &self.config);
+            route_decision(risk_score, input.amount_cents, config);
 
         let elapsed_us = started.elapsed().as_micros().min(i64::MAX as u128) as i64;
 
         ScoreResult {
+            external_tx_id: input.external_tx_id.clone(),
             decision,
             risk_score,
             expected_loss_approve_cents,

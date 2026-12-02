@@ -1,7 +1,8 @@
 use laravel::prelude::*;
 
+use crate::config::fraud::FraudConfig;
 use crate::jobs::RecordScoredTransaction;
-use crate::scoring::{GLOBAL_ENGINE, ScoreInput};
+use crate::scoring::{CostMatrixConfig, GLOBAL_ENGINE, ScoreInput};
 
 #[laravel::input]
 #[validate(anyone)]
@@ -24,7 +25,10 @@ pub struct ScoreTransactionInput {
     pub ip_address: String,
 }
 
-pub async fn score(Valid(input): Valid<ScoreTransactionInput>) -> laravel::Result<impl IntoResponse> {
+pub async fn score(
+    config: laravel::config::Section<FraudConfig>,
+    Valid(input): Valid<ScoreTransactionInput>,
+) -> laravel::Result<impl IntoResponse> {
     let score_input = ScoreInput {
         external_tx_id: input.external_tx_id.clone(),
         account_id: input.account_id.clone(),
@@ -36,7 +40,21 @@ pub async fn score(Valid(input): Valid<ScoreTransactionInput>) -> laravel::Resul
         ip_address: input.ip_address.clone(),
     };
 
-    let result = GLOBAL_ENGINE.evaluate(&score_input);
+    let defaults = CostMatrixConfig::default();
+    let matrix = CostMatrixConfig {
+        fraud_loss_multiplier: config
+            .fraud_loss_multiplier
+            .unwrap_or(defaults.fraud_loss_multiplier),
+        false_positive_penalty_cents: config
+            .false_positive_penalty_cents
+            .unwrap_or(defaults.false_positive_penalty_cents),
+        block_loss_ratio: config.block_loss_ratio.unwrap_or(defaults.block_loss_ratio),
+        hard_block_risk_threshold: config
+            .hard_block_risk_threshold
+            .unwrap_or(defaults.hard_block_risk_threshold),
+    };
+
+    let result = GLOBAL_ENGINE.evaluate_with_config(&score_input, &matrix);
 
     RecordScoredTransaction {
         external_tx_id: input.external_tx_id,

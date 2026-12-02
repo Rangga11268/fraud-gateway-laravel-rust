@@ -9,6 +9,12 @@ struct DecisionCountRow {
 }
 
 #[derive(db::FromRow)]
+struct AlertStatusCountRow {
+    status: String,
+    count: i64,
+}
+
+#[derive(db::FromRow)]
 struct LatencyPercentilesRow {
     p50_us: f64,
     p95_us: f64,
@@ -20,6 +26,14 @@ struct DecisionBreakdown {
     approve: i64,
     review: i64,
     block: i64,
+}
+
+#[derive(Serialize)]
+struct AlertMetrics {
+    open: i64,
+    confirmed_fraud: i64,
+    false_positive: i64,
+    false_positive_rate: f64,
 }
 
 #[derive(Serialize)]
@@ -36,6 +50,7 @@ struct LatencyMetrics {
 struct MetricsResponse {
     total_evaluated: i64,
     decisions: DecisionBreakdown,
+    alerts: AlertMetrics,
     latency: LatencyMetrics,
 }
 
@@ -59,6 +74,30 @@ pub async fn index() -> laravel::Result<impl IntoResponse> {
     }
     let total_evaluated = approve + review + block;
 
+    let alert_rows = db::query!(
+        "SELECT status, COUNT(*) AS count FROM fraud_alerts GROUP BY status"
+    )
+    .select_as::<AlertStatusCountRow>()
+    .await?;
+
+    let mut open = 0i64;
+    let mut confirmed_fraud = 0i64;
+    let mut false_positive = 0i64;
+    for row in alert_rows {
+        match row.status.as_str() {
+            "OPEN" => open = row.count,
+            "CONFIRMED_FRAUD" => confirmed_fraud = row.count,
+            "FALSE_POSITIVE" => false_positive = row.count,
+            _ => {}
+        }
+    }
+    let reviewed = confirmed_fraud + false_positive;
+    let false_positive_rate = if reviewed > 0 {
+        ((false_positive as f64 / reviewed as f64) * 10_000.0).round() / 10_000.0
+    } else {
+        0.0
+    };
+
     let pct = db::query!(
         "SELECT \
             COALESCE(percentile_cont(0.50) WITHIN GROUP (ORDER BY latency_us), 0)::float8 AS p50_us, \
@@ -80,6 +119,12 @@ pub async fn index() -> laravel::Result<impl IntoResponse> {
             approve,
             review,
             block,
+        },
+        alerts: AlertMetrics {
+            open,
+            confirmed_fraud,
+            false_positive,
+            false_positive_rate,
         },
         latency: LatencyMetrics {
             p50_us: pct.p50_us,

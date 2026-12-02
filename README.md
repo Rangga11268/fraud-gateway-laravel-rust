@@ -39,14 +39,44 @@ laravel migrate
 laravel dev
 ```
 
+## Sidecar Integration (Laravel PHP -> Fraud Gateway)
+
+Run the gateway + queue worker on port `8001` (avoiding port `8000` if occupied by your main app):
+
+```bash
+./target/release/fraud-gateway serve --port 8001
+./target/release/fraud-gateway queue:work
+```
+
+All protected endpoints (`/api/transactions/score`, `/api/alerts`, `/api/metrics`) require `X-API-Key: <FRAUD_GATEWAY_API_KEY>` or `Authorization: Bearer <FRAUD_GATEWAY_API_KEY>`:
+
+```php
+$score = Http::withHeaders([
+    'X-API-Key' => config('services.fraud_gateway.key'),
+])->timeout(1.5)->post('http://127.0.0.1:8001/api/transactions/score', [
+    'external_tx_id' => $tx->uuid,
+    'account_id' => (string) $user->id,
+    'amount_cents' => $amountCents,
+    'currency' => 'USD',
+    'merchant_category' => 'retail',
+    'country_code' => $countryCode,
+    'device_id' => $deviceId,
+    'ip_address' => $request->ip(),
+])->throw()->json();
+
+if ($score['decision'] === 'BLOCK') {
+    abort(403, 'Transaction blocked by risk policy.');
+}
+```
+
 ## Benchmark Results
 
-Measured with `./scripts/bench.sh` (`ab -k -l -n 2000 -c 32` against `cargo build --release` on `POST /api/transactions/score`, including PostgreSQL database queue dispatch):
+Measured with `./scripts/bench.sh` (`ab -k -l -n 2000 -c 32` with `X-API-Key` against `cargo build --release` on `POST /api/transactions/score`, including PostgreSQL database queue dispatch):
 
-- **Throughput:** `3313.44 req/s` (`2000` requests in `0.604s`, `0` failed)
-- **P50 latency:** `9 ms` (`0.302 ms` mean per concurrent request)
+- **Throughput:** `3621.73 req/s` (`2000` requests in `0.552s`, `0` failed)
+- **P50 latency:** `8 ms` (`0.276 ms` mean per concurrent request)
 - **P95 latency:** `11 ms`
-- **P99 latency:** `30 ms`
+- **P99 latency:** `32 ms`
 - **In-process scoring engine:** `~3 µs` (`scoring_latency_us`)
 
 See [PLAN.md](./PLAN.md) for the full phased implementation checklist and [AGENTS.md](./AGENTS.md) for agent handoff instructions.

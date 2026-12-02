@@ -10,6 +10,7 @@ unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY
 PORT="${PORT:-8001}"
 REQUESTS="${REQUESTS:-2000}"
 CONCURRENCY="${CONCURRENCY:-32}"
+API_KEY="${FRAUD_GATEWAY_API_KEY:-dev-fraud-gateway-key}"
 
 BIN_PATH=""
 for candidate in \
@@ -87,15 +88,18 @@ echo "Running benchmark: $REQUESTS requests, concurrency $CONCURRENCY on http://
 if command -v oha >/dev/null 2>&1; then
   oha -n "$REQUESTS" -c "$CONCURRENCY" -m POST \
     -H "Content-Type: application/json" \
+    -H "X-API-Key: $API_KEY" \
     -D "$PAYLOAD_FILE" \
     "http://127.0.0.1:${PORT}/api/transactions/score"
 elif command -v hey >/dev/null 2>&1; then
   hey -n "$REQUESTS" -c "$CONCURRENCY" -m POST \
     -T "application/json" \
+    -H "X-API-Key: $API_KEY" \
     -D "$PAYLOAD_FILE" \
     "http://127.0.0.1:${PORT}/api/transactions/score"
 elif command -v ab >/dev/null 2>&1; then
   ab -k -l -n "$REQUESTS" -c "$CONCURRENCY" \
+    -H "X-API-Key: $API_KEY" \
     -p "$PAYLOAD_FILE" \
     -T "application/json" \
     "http://127.0.0.1:${PORT}/api/transactions/score"
