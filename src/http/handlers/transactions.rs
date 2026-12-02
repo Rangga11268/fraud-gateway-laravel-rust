@@ -1,0 +1,61 @@
+use laravel::prelude::*;
+
+use crate::jobs::RecordScoredTransaction;
+use crate::scoring::{GLOBAL_ENGINE, ScoreInput};
+
+#[laravel::input]
+#[validate(anyone)]
+pub struct ScoreTransactionInput {
+    #[validate(required, max_length(128))]
+    pub external_tx_id: String,
+    #[validate(required, max_length(128))]
+    pub account_id: String,
+    #[validate(min_value(1))]
+    pub amount_cents: i64,
+    #[validate(required, max_length(8))]
+    pub currency: String,
+    #[validate(required, max_length(64))]
+    pub merchant_category: String,
+    #[validate(required, min_length(2), max_length(8))]
+    pub country_code: String,
+    #[validate(required, max_length(128))]
+    pub device_id: String,
+    #[validate(required, max_length(45))]
+    pub ip_address: String,
+}
+
+pub async fn score(Valid(input): Valid<ScoreTransactionInput>) -> laravel::Result<impl IntoResponse> {
+    let score_input = ScoreInput {
+        external_tx_id: input.external_tx_id.clone(),
+        account_id: input.account_id.clone(),
+        amount_cents: input.amount_cents,
+        currency: input.currency.clone(),
+        merchant_category: input.merchant_category.clone(),
+        country_code: input.country_code.clone(),
+        device_id: input.device_id.clone(),
+        ip_address: input.ip_address.clone(),
+    };
+
+    let result = GLOBAL_ENGINE.evaluate(&score_input);
+
+    RecordScoredTransaction {
+        external_tx_id: input.external_tx_id,
+        account_id: input.account_id,
+        amount_cents: input.amount_cents,
+        currency: input.currency,
+        merchant_category: input.merchant_category,
+        country_code: input.country_code,
+        device_id: input.device_id,
+        ip_address: input.ip_address,
+        risk_score: result.risk_score,
+        expected_loss_approve_cents: result.expected_loss_approve_cents,
+        expected_loss_block_cents: result.expected_loss_block_cents,
+        decision: result.decision.as_str().to_owned(),
+        reason_codes: result.reason_codes.clone(),
+        latency_us: result.scoring_latency_us,
+    }
+    .dispatch()
+    .await?;
+
+    Ok(Json(result))
+}
