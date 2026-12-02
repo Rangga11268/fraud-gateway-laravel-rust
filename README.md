@@ -1,54 +1,179 @@
-# Fraud Gateway (Laravel Rust)
+# Fraud Gateway
 
-Real-Time Transaction Fraud Scoring & Ingestion Gateway built with **Laravel for Rust** (`laravel-rust`).
+**Real-time transaction fraud scoring & ingestion gateway** built with **Laravel for Rust** (`laravel-rust`) and **PostgreSQL**.
 
-Inspired by the *StreamGuard* real-time fraud detection architecture: low-latency transaction evaluation using sliding-window features and an asymmetric cost matrix, paired with asynchronous persistence and alerting via Laravel Rust queues.
+Designed as a low-latency sidecar/microservice inspired by the *StreamGuard* architecture: incoming transactions are evaluated in microseconds using an in-memory sliding-window feature store and an **Asymmetric Cost Matrix**, while database persistence and alert creation run asynchronously off the hot response path via Laravel Rust queues.
 
-## Goals
+---
 
-- Sub-millisecond / low-millisecond API scoring latency (`P50` / `P99` tracked).
-- Strict compile-time type safety and input validation for incoming transactions.
-- Asynchronous PostgreSQL logging & high-risk alert dispatch so the hot scoring path stays fast.
-- Reproducible load/latency benchmark comparing throughput and tail latency.
+## Highlights
 
-## Planned Tech Stack
+- **Microsecond In-Process Scoring (`~3 µs`):** Bounded per-account sliding windows (`5m` & `1h`) track velocity spikes, new countries, new devices, high-risk merchant categories, and amount thresholds.
+- **Asymmetric Cost Matrix:** Routes transactions to `APPROVE`, `REVIEW`, or `BLOCK` by comparing the expected cost of fraud loss against false-positive customer friction—tunable via `.env` without recompiling.
+- **Non-Blocking Persistence:** `POST /api/transactions/score` dispatches `RecordScoredTransaction` to the queue so PostgreSQL writes (`transactions` & `fraud_alerts`) happen asynchronously.
+- **Fail-Closed API Key Auth:** Protected endpoints require `X-API-Key` or `Authorization: Bearer <token>` with constant-time comparison.
+- **Analyst Feedback Loop:** Review flagged alerts (`CONFIRMED_FRAUD` / `FALSE_POSITIVE`) and track live `false_positive_rate` plus `P50`/`P95`/`P99` latency via `/api/metrics`.
 
-- **Framework:** Laravel for Rust (`laravel-rust`, public beta)
-- **Language:** Rust (`rustc` / `cargo` via `rustup`)
-- **Database:** PostgreSQL 18.3 (already installed on host)
-- **Queue / Async Worker:** Laravel Rust Queue
+---
 
-## Planned API Surface (MVP)
+## Architecture
 
-| Method | Endpoint | Purpose |
+```mermaid
+flowchart LR
+    Caller["Main App / Payment Service"] -->|"POST /api/transactions/score<br/>X-API-Key / Bearer"| Auth["require_api_key"]
+    Caller -->|"GET /api/health"| Health["Health Check (Public)"]
+    Auth --> Score["Scoring Handler"]
+    Score --> Engine["ScoringEngine<br/>5m/1h Sliding Window + Cost Matrix"]
+    Engine -->|"~3 µs"| Score
+    Score -->|"200 OK (decision, risk_score, reason_codes)"| Caller
+    Score -.->|"Dispatch Job"| Queue["Laravel Queue (RecordScoredTransaction)"]
+    Queue -->|"Async Write"| DB[("PostgreSQL 18<br/>transactions & fraud_alerts")]
+    Auth -->|"GET/PATCH /api/alerts<br/>GET /api/metrics"| DB
+```
+
+### Decision Logic (Asymmetric Cost Matrix)
+
+For each transaction, the engine computes a risk probability $p_{\text{fraud}} \in [0.0, 1.0]$ and evaluates:
+
+- $\text{Loss}_{\text{approve}} = p_{\text{fraud}} \times \text{amount\_cents} \times \text{fraud\_loss\_multiplier}$
+- $\text{Loss}_{\text{block}} = (1 - p_{\text{fraud}}) \times \text{false\_positive\_penalty\_cents}$
+
+| Condition | Decision | Alert Created |
 | :--- | :--- | :--- |
-| `GET` | `/api/health` | Service & DB health check |
-| `POST` | `/api/transactions/score` | Validate payload, compute risk score + asymmetric-cost decision (`APPROVE` / `REVIEW` / `BLOCK`), dispatch async log job |
-| `GET` | `/api/metrics` | Aggregated counts, decision breakdown, and P50/P95/P99 scoring latency |
-| `GET` | `/api/alerts` | List flagged (`REVIEW` / `BLOCK`) transactions |
+| $p_{\text{fraud}} \ge \text{hard\_block\_risk\_threshold}$ **or** $\text{Loss}_{\text{approve}} > \text{Loss}_{\text{block}} \times \text{block\_loss\_ratio}$ | `BLOCK` | Yes (`OPEN`) |
+| $\text{Loss}_{\text{approve}} \ge \text{Loss}_{\text{block}}$ | `REVIEW` | Yes (`OPEN`) |
+| Otherwise | `APPROVE` | No |
 
-## Quick Start (After Phase 0 Setup)
+---
+
+## Tech Stack
+
+| Layer | Technology |
+| :--- | :--- |
+| **Framework** | Laravel for Rust (`laravel-rust` `0.1.4`) |
+| **Language** | Rust (`edition = "2024"`, `rustc 1.100+`) |
+| **Database** | PostgreSQL `18.3` |
+| **Queue** | Laravel Rust Database Queue (`jobs` table) |
+| **Container** | Multi-stage Docker (`rust:1.100-slim-bookworm` → `debian:bookworm-slim`) |
+
+---
+
+## API Reference
+
+All endpoints except `/api/health` and `/api/version` require `X-API-Key: <FRAUD_GATEWAY_API_KEY>` or `Authorization: Bearer <FRAUD_GATEWAY_API_KEY>`.
+
+| Method | Endpoint | Auth | Purpose |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/health` | Public | Service health check |
+| `POST` | `/api/transactions/score` | API Key | Validate, score transaction, and dispatch async persistence job |
+| `GET` | `/api/alerts` | API Key | Paginated alerts filterable by `status`, `decision`, `account_id` |
+| `PATCH` | `/api/alerts/{id}` | API Key | Analyst feedback (`OPEN` \| `CONFIRMED_FRAUD` \| `FALSE_POSITIVE`) |
+| `GET` | `/api/metrics` | API Key | Decision counts, alert feedback stats, and `P50`/`P95`/`P99` latency |
+
+<details>
+<summary><strong>Example Requests & Responses</strong></summary>
+
+#### `POST /api/transactions/score`
 
 ```bash
-# 1. Install Rust toolchain (if not installed) & Laravel CLI
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-curl -fsSL https://laravel.com/install.sh | sh
+curl -X POST http://127.0.0.1:8001/api/transactions/score \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: dev-fraud-gateway-key" \
+  -d '{
+    "external_tx_id": "tx-98765",
+    "account_id": "acc-42",
+    "amount_cents": 250000,
+    "currency": "USD",
+    "merchant_category": "crypto",
+    "country_code": "NG",
+    "device_id": "dev-unknown",
+    "ip_address": "192.168.1.50"
+  }'
+```
 
-# 2. Scaffold & run (see PLAN.md Phase 0 for exact non-destructive steps)
+```json
+{
+  "external_tx_id": "tx-98765",
+  "decision": "BLOCK",
+  "risk_score": 0.42,
+  "expected_loss_approve_cents": 157500,
+  "expected_loss_block_cents": 1450,
+  "reason_codes": ["HIGH_AMOUNT", "HIGH_RISK_MERCHANT"],
+  "scoring_latency_us": 4
+}
+```
+
+#### `GET /api/metrics`
+
+```json
+{
+  "total_evaluated": 120,
+  "decisions": { "approve": 102, "review": 10, "block": 8 },
+  "alerts": {
+    "open": 12,
+    "confirmed_fraud": 5,
+    "false_positive": 1,
+    "false_positive_rate": 0.1667
+  },
+  "latency": {
+    "p50_us": 4.0,
+    "p95_us": 12.0,
+    "p99_us": 25.0,
+    "p50_ms": 0.004,
+    "p95_ms": 0.012,
+    "p99_ms": 0.025
+  }
+}
+```
+
+</details>
+
+---
+
+## Configuration
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `DATABASE_URL` | — | PostgreSQL connection string |
+| `FRAUD_GATEWAY_API_KEY` | *(required, fail-closed)* | Shared secret for `X-API-Key` / `Bearer` auth |
+| `FRAUD_LOSS_MULTIPLIER` | `1.5` | Chargeback/ops multiplier on approved fraud loss |
+| `FALSE_POSITIVE_PENALTY_CENTS` | `2500` | Estimated customer friction cost (in cents) for blocking a valid tx |
+| `BLOCK_LOSS_RATIO` | `2.0` | Ratio threshold where `BLOCK` is chosen over `REVIEW` |
+| `HARD_BLOCK_RISK_THRESHOLD` | `0.75` | Risk probability at or above which `BLOCK` is forced |
+
+---
+
+## Quick Start
+
+### Local Development
+
+```bash
+cp .env.example .env
+# Set DATABASE_URL and FRAUD_GATEWAY_API_KEY in .env
+
+laravel key:generate
 laravel migrate
 laravel dev
 ```
 
-## Sidecar Integration (Laravel PHP -> Fraud Gateway)
+### Production Sidecar (Port `8001`)
 
-Run the gateway + queue worker on port `8001` (avoiding port `8000` if occupied by your main app):
+Run the compiled release binary alongside your main app (e.g., Laravel PHP on port `8000`) and start the queue worker:
 
 ```bash
+cargo build --release
 ./target/release/fraud-gateway serve --port 8001
 ./target/release/fraud-gateway queue:work
 ```
 
-All protected endpoints (`/api/transactions/score`, `/api/alerts`, `/api/metrics`) require `X-API-Key: <FRAUD_GATEWAY_API_KEY>` or `Authorization: Bearer <FRAUD_GATEWAY_API_KEY>`:
+Or via Docker:
+
+```bash
+docker build -t fraud-gateway .
+docker run -p 8001:8001 --env-file .env fraud-gateway
+```
+
+### Integrating from Laravel PHP
 
 ```php
 $score = Http::withHeaders([
@@ -69,14 +194,33 @@ if ($score['decision'] === 'BLOCK') {
 }
 ```
 
-## Benchmark Results
+---
 
-Measured with `./scripts/bench.sh` (`ab -k -l -n 2000 -c 32` with `X-API-Key` against `cargo build --release` on `POST /api/transactions/score`, including PostgreSQL database queue dispatch):
+## Testing & Benchmark
 
-- **Throughput:** `3621.73 req/s` (`2000` requests in `0.552s`, `0` failed)
-- **P50 latency:** `8 ms` (`0.276 ms` mean per concurrent request)
-- **P95 latency:** `11 ms`
-- **P99 latency:** `32 ms`
-- **In-process scoring engine:** `~3 µs` (`scoring_latency_us`)
+```bash
+# Unit + HTTP integration tests (11 tests)
+cargo test
 
-See [PLAN.md](./PLAN.md) for the full phased implementation checklist and [AGENTS.md](./AGENTS.md) for agent handoff instructions.
+# Static analysis
+cargo clippy --all-targets
+
+# Reproducible release benchmark (2000 reqs, concurrency 32)
+./scripts/bench.sh
+```
+
+### Measured Benchmark Results
+
+Measured with `./scripts/bench.sh` (`ab -k -l -n 2000 -c 32` with `X-API-Key` against `cargo build --release` on `POST /api/transactions/score`, including PostgreSQL queue dispatch):
+
+| Metric | Value |
+| :--- | :--- |
+| **Throughput** | `3621.73 req/s` (`2000` requests in `0.552s`, `0` failed) |
+| **P50 Latency** | `8 ms` (`0.276 ms` mean per concurrent request) |
+| **P95 Latency** | `11 ms` |
+| **P99 Latency** | `32 ms` |
+| **In-Process Scoring** | `~3 µs` (`scoring_latency_us`) |
+
+---
+
+See [PLAN.md](./PLAN.md) for the phased implementation checklist and [AGENTS.md](./AGENTS.md) for agent handoff notes.
